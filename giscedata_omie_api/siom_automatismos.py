@@ -88,7 +88,7 @@ def _resumen(informe):
     return informe
 
 
-def ejecutar_lote(cr, ids, enviar, leer_estado, es_bloqueo=None):
+def ejecutar_lote(cr, ids, enviar, leer_estado, es_bloqueo=None, es_omision=None):
     """Envio sincrono por oferta, con SAVEPOINT y cierre controlado.
 
     * enviar(oferta_id): llama al metodo ORM existente SIN reintentos.
@@ -101,6 +101,8 @@ def ejecutar_lote(cr, ids, enviar, leer_estado, es_bloqueo=None):
     ids = _validar_ids(ids)
     if es_bloqueo is None:
         es_bloqueo = lambda exc: False
+    if es_omision is None:
+        es_omision = lambda exc: False
     informe = {
         'id_ejecucion': uuid.uuid4().hex,
         'fecha_inicio_utc': datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
@@ -119,18 +121,21 @@ def ejecutar_lote(cr, ids, enviar, leer_estado, es_bloqueo=None):
                     'Estado local inesperado tras SOAP: %s' % _unicode_seguro(estado))
             cr.execute('RELEASE SAVEPOINT ' + savepoint)
         except Exception as exc:
-            # Solo etiquetar como bloqueada si el controlador confirma
-            # que no se inicio la comunicacion de ESTA oferta.
-            bloqueada = es_bloqueo(exc)
+            # Solo etiquetar como bloqueada si el controlador confirma que no se inicio la comunicacion de ESTA oferta.
+            # Una omision PORAS es segura: se sabe que SOAP NO se inicio,
+            # por tanto se puede continuar con el resto del lote.
+            omitida = es_omision(exc)
+            bloqueada = omitida or es_bloqueo(exc)
             detalle = u'%s: %s' % (type(exc).__name__, _unicode_seguro(exc))
-            # Si el cursor de negocio quedo abortado, el rollback al savepoint
-            # permite confirmar ofertas anteriores sin perder su trabajo.
+            # Si el cursor de negocio quedo abortado, el rollback al savepoint permite confirmar ofertas anteriores sin perder su trabajo.
             cr.execute('ROLLBACK TO SAVEPOINT ' + savepoint)
             cr.execute('RELEASE SAVEPOINT ' + savepoint)
             informe['ofertas'].append({
                 'oferta_id': oferta_id,
                 'estado': 'bloqueada' if bloqueada else 'no_confirmada',
                 'detalle': detalle[:400]})
+            if omitida:
+                continue
             for sin_intentar in ids[indice + 1:]:
                 informe['ofertas'].append({
                     'oferta_id': sin_intentar, 'estado': 'pendiente',

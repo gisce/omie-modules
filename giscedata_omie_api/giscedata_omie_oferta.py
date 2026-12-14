@@ -7,6 +7,7 @@ from osv import osv, fields
 from omie import ClientOMIE
 from datetime import datetime
 from zeep import helpers
+from giscedata_omie_api.siom_poras import OfertaOMIEDuplicada, contenido_poras
 from tools.translate import _
 
 
@@ -466,28 +467,77 @@ class GiscedataOmieOfertaExtend(osv.osv):
             else:
                 oferta_dicc = oferta_obj.mensaje_oferta_mi_dicc(cursor, uid, oferta_id, context=context)
             oferta_dicc['VerMensaje'] = int(oferta_dicc.get('VerMensaje') or 1)
+            # PORAS preventivo: comparar la ultima oferta ACEPTADA de la misma unidad/sentido/sesion.
+            # No usar la busqueda legacy de versiones: tiene un alcance mas amplio para MI.
+            oferta = oferta_dicc['Oferta']
+            sesion = oferta['Validez']['Sesion']
+            contenido = contenido_poras(oferta_dicc)
+            if contenido is not None:
+                dominio_poras = [
+                    ('tipo_mercado', '=', tipo_mercado),
+                    ('id_remitente', '=', oferta_dicc['IdRemitente']),
+                    ('fecha_sesion', '=', sesion['fecha']),
+                    ('id_unidad', '=', oferta['IdUnidad']['v']),
+                    ('clase_oferta', '=', oferta['ClaseOferta']),
+                    ('state', '=', 'enviada'),
+                ]
+                if tipo_mercado == 'MI':
+                    dominio_poras.append(('num_sesion', '=', sesion.get('num')))
+                anteriores = oferta_obj.search(cursor, uid, dominio_poras, context=context)
+                if anteriores:
+                    versiones = oferta_obj.read(cursor, uid, anteriores, ['ver_mensaje'], context=context)
+                    if isinstance(versiones, dict):
+                        versiones = [versiones]
+                    con_version = [(int(vals.get('ver_mensaje') or 1),
+                                    int(vals.get('id') or oid))
+                                   for oid, vals in zip(anteriores, versiones)]
+                    ultima_id = max(con_version)[1]
+                    if tipo_mercado == 'MD':
+                        anterior = oferta_obj.mensaje_oferta_md_dicc(cursor, uid, ultima_id, context=context)
+                    else:
+                        anterior = oferta_obj.mensaje_oferta_mi_dicc(cursor, uid, ultima_id, context=context)
+                    if contenido == contenido_poras(anterior):
+                        # Si OMIE respondio pero el ERP no confirmo la integracion, la ultima oferta ERP puede ser antigua.
+                        # No convertir esa incertidumbre en una omision PORAS.
+                        try:
+                            servicio.comprobar_ausencia_pendientes(cursor, permitir_local=True)
+                        except Exception as exc:
+                            if context.get('_siom_automatismo'):
+                                raise
+                            raise osv.except_osv(_('Envio OMIE pendiente'), exc)
+                        detalle = (
+                            'PORAS preventivo: la oferta %s coincide con la '
+                            'ultima oferta aceptada %s (agente %s, unidad %s, '
+                            'fecha %s, mercado %s, sesion %s, sentido %s).'
+                            % (oferta_id, ultima_id, oferta_dicc['IdRemitente'],
+                               oferta['IdUnidad']['v'], sesion['fecha'],
+                               tipo_mercado, sesion.get('num'), oferta['ClaseOferta']))
+                        if context.get('_siom_automatismo'):
+                            raise OfertaOMIEDuplicada(detalle)
+                        raise osv.except_osv(_('Oferta duplicada'), detalle)
+
             # Buscamos las ofertas enviadas anteriormente
             search_vals = [
-                ('tipo_mercado', '=', oferta_dicc.get('Oferta').get('Validez').get('TipoMercado')),
-                ('id_remitente', '=', oferta_dicc.get('IdRemitente')),
-                ('fecha_sesion', '=', oferta_dicc.get('Oferta').get('Validez').get('Sesion').get('fecha')),
-                ('id_unidad', '=', oferta_dicc.get('Oferta').get('IdUnidad').get('v')),
+                ('tipo_mercado', '=', oferta_dicc['Oferta']['Validez']['TipoMercado']),
+                ('id_remitente', '=', oferta_dicc['IdRemitente']),
+                ('fecha_sesion', '=', oferta_dicc['Oferta']['Validez']['Sesion']['fecha']),
+                ('id_unidad', '=', oferta_dicc['Oferta']['IdUnidad']['v']),
+                ('clase_oferta', '=', oferta_dicc['Oferta']['ClaseOferta']),
                 ('valida', '=', True),
                 ('sustituida', '=', False),
                 ('state', '=', 'enviada'),
             ]
+
             if tipo_mercado == 'MI':
-                search_vals += [('clase_oferta', '=', oferta_dicc.get('ClaseOferta'))]
+                search_vals += [
+                    ('num_sesion', '=', oferta_dicc['Oferta']['Validez']['Sesion'].get('num'))
+                ]
             oferta_ids = oferta_obj.search(cursor, uid, search_vals, context=context)
             if oferta_ids:
                 # Cogemos la versión mas grande de las ofertas encontradas
                 version_oferta = oferta_obj.read(cursor, uid, oferta_ids, ['ver_mensaje'], context=context)
                 max_version = max(int(oferta['ver_mensaje'] or 1) for oferta in version_oferta)
                 oferta_dicc['VerMensaje'] = max_version + 1
-
-                # Incrementamos número de oferta de MI, para que no se sustituyan por error
-                if tipo_mercado == 'MI':
-                    oferta_dicc['Oferta']['NumOferta'] = len(oferta_ids) + 1
 
             sesion = oferta_dicc['Oferta']['Validez']['Sesion']
             ultima_version, ultimo_num = servicio.ultimos_identificadores(
@@ -501,10 +551,6 @@ class GiscedataOmieOfertaExtend(osv.osv):
             if ultima_version is not None:
                 oferta_dicc['VerMensaje'] = max(
                     int(oferta_dicc['VerMensaje']), int(ultima_version) + 1)
-            if tipo_mercado == 'MI' and ultimo_num is not None:
-                oferta_dicc['Oferta']['NumOferta'] = max(
-                    int(oferta_dicc['Oferta'].get('NumOferta') or 1),
-                    int(ultimo_num) + 1)
 
             # Guardaremos esta version dentro de la transaccion ERP. Si falla
             # tras el SOAP, quedara la evidencia durable en service.execution.
@@ -587,6 +633,7 @@ class GiscedataOmieOfertaExtend(osv.osv):
         """
         from giscedata_omie_api.siom_automatismos import ejecutar_lote
         from giscedata_omie_api.giscedata_omie_siom_service_execution import EnvioOMIEPendiente
+        from giscedata_omie_api.siom_poras import OfertaOMIEDuplicada
         if context is None:
             context = {}
         contexto = dict(context)
@@ -601,7 +648,8 @@ class GiscedataOmieOfertaExtend(osv.osv):
 
         return ejecutar_lote(
             cursor, ids, enviar, leer_estado,
-            es_bloqueo=lambda exc: isinstance(exc, EnvioOMIEPendiente))
+            es_bloqueo=lambda exc: isinstance(exc, EnvioOMIEPendiente),
+            es_omision=lambda exc: isinstance(exc, OfertaOMIEDuplicada))
 
     def _get_total_energia(self, cursor, uid, ids, field_name, arg, context=None):
         if context is None:

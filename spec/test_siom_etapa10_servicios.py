@@ -641,5 +641,54 @@ class ServiceTests(unittest.TestCase):
 
 
 
+    def test_poras_preflight_sin_pendientes_no_reserva_ni_hace_soap(self):
+        self.assertTrue(self.model.comprobar_ausencia_pendientes(self.cr))
+        self.assertEqual(self.db.rows, [])
+
+    def test_poras_preflight_incierta_no_se_omite(self):
+        envio = self.model._reservar(
+            self.cr, 7, 'ServicioAltaOfertasMD', oferta_id=100)
+        self.model._iniciar_envio(self.cr, envio)
+        self.model._finalizar(self.cr, envio, 'incierta', 'Timeout')
+        with self.assertRaises(self.module.EnvioOMIEPendiente):
+            self.model.comprobar_ausencia_pendientes(self.cr)
+        self.assertEqual(self.db.rows[0]['estado'], 'incierta')
+
+    def test_poras_preflight_respuesta_pendiente_no_se_omite(self):
+        self.model._datos_respuesta = lambda respuesta: ('{}', 'RESP-123', '0')
+        self.model.ejecutar_servicio(
+            self.cr, 7, 'ServicioAltaOfertasMD', lambda: {'ok': True},
+            oferta_id=100, metadatos={'id_mensaje': 'REQ', 'version': 7})
+        with self.assertRaises(self.module.EnvioOMIEPendiente):
+            self.model.comprobar_ausencia_pendientes(self.cr)
+        self.assertEqual(self.db.rows[0]['estado'], 'respondida_pendiente')
+
+    def test_poras_preflight_transaccion_local_no_confirma_commit(self):
+        self.model._datos_respuesta = lambda respuesta: ('{}', 'RESP-123', '0')
+        self.model.ejecutar_servicio(
+            self.cr, 7, 'ServicioAltaOfertasMD', lambda: {'ok': True},
+            oferta_id=100, metadatos={'id_mensaje': 'REQ', 'version': 7})
+
+        class CursorLocal(object):
+            def execute(self, sql, params):
+                pass
+            def fetchone(self):
+                return (7, 'RESP-123', 'enviada')
+
+        self.assertTrue(self.model.comprobar_ausencia_pendientes(
+            CursorLocal(), permitir_local=True))
+        # La lectura de la propia transaccion NO acredita su commit.
+        self.assertEqual(self.db.rows[0]['estado'], 'respondida_pendiente')
+
+    def test_poras_preflight_confirma_commit_real_erp(self):
+        self.model._datos_respuesta = lambda respuesta: ('{}', 'RESP-123', '0')
+        self.model.ejecutar_servicio(
+            self.cr, 7, 'ServicioAltaOfertasMD', lambda: {'ok': True},
+            oferta_id=100, metadatos={'id_mensaje': 'REQ', 'version': 7})
+        self.db.offers[100] = (7, 'RESP-123', 'enviada')
+        self.assertTrue(self.model.comprobar_ausencia_pendientes(self.cr))
+        self.assertEqual(self.db.rows[0]['estado'], 'integrada')
+        self.assertEqual(len(self.db.rows), 1)
+
 if __name__ == '__main__':
     unittest.main()

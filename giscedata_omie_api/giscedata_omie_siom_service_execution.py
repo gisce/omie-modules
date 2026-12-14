@@ -86,6 +86,40 @@ class GiscedataOmieSiomServiceExecution(osv.osv):
         finally:
             dbcr.close()
 
+    def comprobar_ausencia_pendientes(self, cr, permitir_local=False):
+        """No omitir una oferta PORAS si antes hay un SIOM sin conciliar.
+
+        Se llama con el advisory lock de versiones del negocio adquirido.
+        Utiliza una transaccion independiente, como _reservar, pero NO crea
+        una reserva ni inicia SOAP. _reservar mantiene su comprobacion propia
+        para todos los envios reales.
+        """
+        dbcr = self._nueva_conexion(cr)
+        try:
+            self._bloquear_carril_ofertas(dbcr)
+            self._cancelar_preparadas_caducadas(dbcr)
+            self._resolver_respuestas_pendientes(
+                cr, dbcr, permitir_local=permitir_local)
+            dbcr.execute('''
+                SELECT id, servicio, estado
+                  FROM giscedata_omie_siom_service_execution
+                 WHERE servicio IN ('ServicioAltaOfertasMD', 'ServicioAltaOfertasMI')
+                   AND estado IN ('preparada', 'enviando', 'incierta', 'reservada')
+                 ORDER BY id DESC LIMIT 1
+            ''')
+            anterior = dbcr.fetchone()
+            if anterior:
+                raise EnvioOMIEPendiente(
+                    'No se omite la oferta por PORAS: intento SIOM #%s (%s) '
+                    'en estado %s. Verificarlo antes de continuar.' % anterior)
+            dbcr.commit()
+            return True
+        except BaseException:
+            dbcr.rollback()
+            raise
+        finally:
+            dbcr.close()
+
     def ultimos_identificadores(self, cr, tipo_mercado, agente,
                                fecha_sesion, unidad, num_sesion=None):
         """Mayor version y NumOferta de la auditoria DURABLE, lectura fresca.
