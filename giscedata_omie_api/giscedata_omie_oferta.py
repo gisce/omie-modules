@@ -7,6 +7,7 @@ from osv import osv, fields
 from omie import ClientOMIE
 from datetime import datetime
 from zeep import helpers
+from giscedata_omie_api.siom_poras import OfertaOMIEDuplicada, contenido_poras
 from tools.translate import _
 
 
@@ -466,6 +467,47 @@ class GiscedataOmieOfertaExtend(osv.osv):
             else:
                 oferta_dicc = oferta_obj.mensaje_oferta_mi_dicc(cursor, uid, oferta_id, context=context)
             oferta_dicc['VerMensaje'] = int(oferta_dicc.get('VerMensaje') or 1)
+            # PORAS preventivo: comparar la ultima oferta ACEPTADA de la misma unidad/sentido/sesion.
+            # No usar la busqueda legacy de versiones: tiene un alcance mas amplio para MI.
+            oferta = oferta_dicc['Oferta']
+            sesion = oferta['Validez']['Sesion']
+            contenido = contenido_poras(oferta_dicc)
+            if contenido is not None:
+                dominio_poras = [
+                    ('tipo_mercado', '=', tipo_mercado),
+                    ('id_remitente', '=', oferta_dicc['IdRemitente']),
+                    ('fecha_sesion', '=', sesion['fecha']),
+                    ('id_unidad', '=', oferta['IdUnidad']['v']),
+                    ('clase_oferta', '=', oferta['ClaseOferta']),
+                    ('state', '=', 'enviada'),
+                ]
+                if tipo_mercado == 'MI':
+                    dominio_poras.append(('num_sesion', '=', sesion.get('num')))
+                anteriores = oferta_obj.search(cursor, uid, dominio_poras, context=context)
+                if anteriores:
+                    versiones = oferta_obj.read(cursor, uid, anteriores, ['ver_mensaje'], context=context)
+                    if isinstance(versiones, dict):
+                        versiones = [versiones]
+                    con_version = [(int(vals.get('ver_mensaje') or 1),
+                                    int(vals.get('id') or oid))
+                                   for oid, vals in zip(anteriores, versiones)]
+                    ultima_id = max(con_version)[1]
+                    if tipo_mercado == 'MD':
+                        anterior = oferta_obj.mensaje_oferta_md_dicc(cursor, uid, ultima_id, context=context)
+                    else:
+                        anterior = oferta_obj.mensaje_oferta_mi_dicc(cursor, uid, ultima_id, context=context)
+                    if contenido == contenido_poras(anterior):
+                        detalle = (
+                            'PORAS preventivo: la oferta %s coincide con la '
+                            'ultima oferta aceptada %s (agente %s, unidad %s, '
+                            'fecha %s, mercado %s, sesion %s, sentido %s).'
+                            % (oferta_id, ultima_id, oferta_dicc['IdRemitente'],
+                               oferta['IdUnidad']['v'], sesion['fecha'],
+                               tipo_mercado, sesion.get('num'), oferta['ClaseOferta']))
+                        if context.get('_siom_automatismo'):
+                            raise OfertaOMIEDuplicada(detalle)
+                        raise osv.except_osv(_('Oferta duplicada'), detalle)
+
             # Buscamos las ofertas enviadas anteriormente
             search_vals = [
                 ('tipo_mercado', '=', oferta_dicc.get('Oferta').get('Validez').get('TipoMercado')),
@@ -587,6 +629,7 @@ class GiscedataOmieOfertaExtend(osv.osv):
         """
         from giscedata_omie_api.siom_automatismos import ejecutar_lote
         from giscedata_omie_api.giscedata_omie_siom_service_execution import EnvioOMIEPendiente
+        from giscedata_omie_api.siom_poras import OfertaOMIEDuplicada
         if context is None:
             context = {}
         contexto = dict(context)
@@ -601,7 +644,8 @@ class GiscedataOmieOfertaExtend(osv.osv):
 
         return ejecutar_lote(
             cursor, ids, enviar, leer_estado,
-            es_bloqueo=lambda exc: isinstance(exc, EnvioOMIEPendiente))
+            es_bloqueo=lambda exc: isinstance(exc, EnvioOMIEPendiente),
+            es_omision=lambda exc: isinstance(exc, OfertaOMIEDuplicada))
 
     def _get_total_energia(self, cursor, uid, ids, field_name, arg, context=None):
         if context is None:
