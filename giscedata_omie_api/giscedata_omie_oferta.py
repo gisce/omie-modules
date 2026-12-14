@@ -510,26 +510,26 @@ class GiscedataOmieOfertaExtend(osv.osv):
 
             # Buscamos las ofertas enviadas anteriormente
             search_vals = [
-                ('tipo_mercado', '=', oferta_dicc.get('Oferta').get('Validez').get('TipoMercado')),
-                ('id_remitente', '=', oferta_dicc.get('IdRemitente')),
-                ('fecha_sesion', '=', oferta_dicc.get('Oferta').get('Validez').get('Sesion').get('fecha')),
-                ('id_unidad', '=', oferta_dicc.get('Oferta').get('IdUnidad').get('v')),
+                ('tipo_mercado', '=', oferta_dicc['Oferta']['Validez']['TipoMercado']),
+                ('id_remitente', '=', oferta_dicc['IdRemitente']),
+                ('fecha_sesion', '=', oferta_dicc['Oferta']['Validez']['Sesion']['fecha']),
+                ('id_unidad', '=', oferta_dicc['Oferta']['IdUnidad']['v']),
+                ('clase_oferta', '=', oferta_dicc['Oferta']['ClaseOferta']),
                 ('valida', '=', True),
                 ('sustituida', '=', False),
                 ('state', '=', 'enviada'),
             ]
+
             if tipo_mercado == 'MI':
-                search_vals += [('clase_oferta', '=', oferta_dicc.get('ClaseOferta'))]
+                search_vals += [
+                    ('num_sesion', '=', oferta_dicc['Oferta']['Validez']['Sesion'].get('num'))
+                ]
             oferta_ids = oferta_obj.search(cursor, uid, search_vals, context=context)
             if oferta_ids:
                 # Cogemos la versión mas grande de las ofertas encontradas
                 version_oferta = oferta_obj.read(cursor, uid, oferta_ids, ['ver_mensaje'], context=context)
                 max_version = max(int(oferta['ver_mensaje'] or 1) for oferta in version_oferta)
                 oferta_dicc['VerMensaje'] = max_version + 1
-
-                # Incrementamos número de oferta de MI, para que no se sustituyan por error
-                if tipo_mercado == 'MI':
-                    oferta_dicc['Oferta']['NumOferta'] = len(oferta_ids) + 1
 
             sesion = oferta_dicc['Oferta']['Validez']['Sesion']
             ultima_version, ultimo_num = servicio.ultimos_identificadores(
@@ -543,10 +543,6 @@ class GiscedataOmieOfertaExtend(osv.osv):
             if ultima_version is not None:
                 oferta_dicc['VerMensaje'] = max(
                     int(oferta_dicc['VerMensaje']), int(ultima_version) + 1)
-            if tipo_mercado == 'MI' and ultimo_num is not None:
-                oferta_dicc['Oferta']['NumOferta'] = max(
-                    int(oferta_dicc['Oferta'].get('NumOferta') or 1),
-                    int(ultimo_num) + 1)
 
             # Guardaremos esta version dentro de la transaccion ERP. Si falla
             # tras el SOAP, quedara la evidencia durable en service.execution.

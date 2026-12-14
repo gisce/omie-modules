@@ -119,11 +119,11 @@ class OfertasVersionTests(unittest.TestCase):
         self.assertEqual(self.events[1], 'mensaje')
         self.assertEqual(self.events[2], 'search')
         self.assertEqual(self.soap_message['VerMensaje'], 5)
-        self.assertEqual(self.soap_message['Oferta']['NumOferta'], 8)
+        self.assertEqual(self.soap_message['Oferta']['NumOferta'], 1)
         self.assertEqual(self.oferta.writes[0][1]['ver_mensaje'], 5)
         self.assertEqual(self.servicio.metadata[0][0], 'ServicioAltaOfertasMI')
         self.assertEqual(self.servicio.metadata[0][1]['metadatos']['version'], 5)
-        self.assertEqual(self.servicio.metadata[0][1]['metadatos']['num_oferta'], 8)
+        self.assertEqual(self.servicio.metadata[0][1]['metadatos']['num_oferta'], 1)
         self.assertTrue(self.servicio.metadata[0][1]['permitir_pendientes_propias'])
 
 
