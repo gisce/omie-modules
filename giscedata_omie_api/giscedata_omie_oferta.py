@@ -497,6 +497,14 @@ class GiscedataOmieOfertaExtend(osv.osv):
                     else:
                         anterior = oferta_obj.mensaje_oferta_mi_dicc(cursor, uid, ultima_id, context=context)
                     if contenido == contenido_poras(anterior):
+                        # Si OMIE respondio pero el ERP no confirmo la integracion, la ultima oferta ERP puede ser antigua.
+                        # No convertir esa incertidumbre en una omision PORAS.
+                        try:
+                            servicio.comprobar_ausencia_pendientes(cursor, permitir_local=True)
+                        except Exception as exc:
+                            if context.get('_siom_automatismo'):
+                                raise
+                            raise osv.except_osv(_('Envio OMIE pendiente'), exc)
                         detalle = (
                             'PORAS preventivo: la oferta %s coincide con la '
                             'ultima oferta aceptada %s (agente %s, unidad %s, '

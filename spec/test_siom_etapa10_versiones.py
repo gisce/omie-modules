@@ -34,7 +34,7 @@ class OfertaFake(object):
             'IdMensaje': 'OF-12', 'VerMensaje': 1,
             'IdRemitente': 'AGENTE',
             'Oferta': {
-                'IdUnidad': {'v': 'UNIDAD'}, 'NumOferta': 1,
+                'IdUnidad': {'v': 'UNIDAD'}, 'NumOferta': 1, 'ClaseOferta': 'C',
                 'Validez': {'TipoMercado': 'MI',
                             'Sesion': {'fecha': '2026-10-27', 'num': '1'}},
             },
@@ -65,7 +65,8 @@ class OfertasVersionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.originals = {}
-        for k in ('osv', 'omie', 'zeep', 'giscedata_omie_api',
+        for k in ('osv', 'omie', 'zeep', 'tools', 'tools.translate',
+                  'giscedata_omie_api',
                   'giscedata_omie_api.giscedata_omie_oferta',
                   'giscedata_omie_api.utils'):
             cls.originals[k] = sys.modules.get(k)
@@ -83,6 +84,12 @@ class OfertasVersionTests(unittest.TestCase):
         zeep = types.ModuleType('zeep')
         zeep.helpers = type('Helpers', (), {'serialize_object': staticmethod(lambda obj: obj)})
         sys.modules['zeep'] = zeep
+        tools_mod = types.ModuleType('tools')
+        tools_mod.__path__ = []
+        translate_mod = types.ModuleType('tools.translate')
+        translate_mod._ = lambda x: x
+        sys.modules['tools'] = tools_mod
+        sys.modules['tools.translate'] = translate_mod
         pkg = types.ModuleType('giscedata_omie_api')
         pkg.__path__ = [APP]
         sys.modules['giscedata_omie_api'] = pkg

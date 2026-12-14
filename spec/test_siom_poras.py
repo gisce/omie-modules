@@ -91,6 +91,13 @@ class FakeOferta(object):
 class FakeServicio(object):
     def __init__(self):
         self.calls = 0
+        self.prechecks = 0
+        self.precheck_error = None
+    def comprobar_ausencia_pendientes(self, cr, permitir_local=False):
+        self.prechecks += 1
+        if self.precheck_error is not None:
+            raise self.precheck_error
+        return True
     def ultimos_identificadores(self, *args):
         return (None, None)
     def ejecutar_servicio(self, cr, uid, servicio, llamada, **kw):
@@ -106,6 +113,7 @@ class PORASTests(unittest.TestCase):
                     'tools', 'tools.translate',
                     'giscedata_omie_api.siom_poras',
                     'giscedata_omie_api.siom_automatismos',
+                    'giscedata_omie_api.giscedata_omie_siom_service_execution',
                     'giscedata_omie_api.giscedata_omie_oferta',
                     'giscedata_omie_api.utils'):
             cls.originals[key] = sys.modules.get(key)
@@ -135,6 +143,7 @@ class PORASTests(unittest.TestCase):
         sys.modules['giscedata_omie_api'] = pkg
         cls.poras = importlib.import_module('giscedata_omie_api.siom_poras')
         cls.auto = importlib.import_module('giscedata_omie_api.siom_automatismos')
+        cls.siom = importlib.import_module('giscedata_omie_api.giscedata_omie_siom_service_execution')
         cls.mod = importlib.import_module('giscedata_omie_api.giscedata_omie_oferta')
 
     @classmethod
@@ -240,14 +249,62 @@ class PORASTests(unittest.TestCase):
         self.assertEqual(self.servicio.calls, 0)
 
     def test_no_cruzar_unidades_sentidos_agentes_y_sesiones(self):
+        # En cada caso cambia UNA sola dimension respecto a MI/IDA3.
+        base = dict(mercado='MI', sesion='3')
         casos = [dict(unidad='U-2'), dict(sentido='V'), dict(agente='AG-2'),
-                 dict(mercado='MI', sesion='1'), dict(mercado='MI', sesion='2')]
-        for i, kw in enumerate(casos):
+                 dict(sesion='1'), dict(sesion='2')]
+        for kw in casos:
             self.setUp()
-            self._previa(1, mensaje(10.0, mercado='MI', sesion='3'))
-            self.propuestas[2] = mensaje(10.0, **kw)
-            self.model.enviar_oferta(self.cr, 7, [2], context={'_siom_automatismo': True})
+            self._previa(1, mensaje(10.0, **base))
+            nueva = dict(base)
+            nueva.update(kw)
+            self.propuestas[2] = mensaje(10.0, **nueva)
+            self.model.enviar_oferta(
+                self.cr, 7, [2], context={'_siom_automatismo': True})
             self.assertEqual(self.servicio.calls, 1, kw)
+
+    def test_no_cruzar_md_y_mi(self):
+        self._previa(1, mensaje(10.0, mercado='MD'))
+        self.propuestas[2] = mensaje(10.0, mercado='MI', sesion='1')
+        self.model.enviar_oferta(
+            self.cr, 7, [2], context={'_siom_automatismo': True})
+        self.assertEqual(self.servicio.calls, 1)
+
+    def test_poras_no_omite_con_siom_pendiente(self):
+        self._previa(1, mensaje(10.0))
+        self.propuestas[2] = mensaje(10.0)
+        self.servicio.precheck_error = self.siom.EnvioOMIEPendiente('SIOM anterior sin conciliar')
+        with self.assertRaises(self.siom.EnvioOMIEPendiente):
+            self.model.enviar_oferta(
+                self.cr, 7, [2], context={'_siom_automatismo': True})
+        self.assertEqual(self.servicio.prechecks, 1)
+        self.assertEqual(self.servicio.calls, 0)
+
+    def test_poras_solo_prechequea_sospecha_duplicada(self):
+        self._previa(1, mensaje(10.0))
+        self.propuestas[2] = mensaje(11.0)
+        self.model.enviar_oferta(
+            self.cr, 7, [2], context={'_siom_automatismo': True})
+        self.assertEqual(self.servicio.prechecks, 0)
+        self.assertEqual(self.servicio.calls, 1)
+
+    def test_lote_no_continua_ante_siom_pendiente(self):
+        self._previa(1, mensaje(10.0))
+        self.propuestas[2] = mensaje(10.0)
+        self.servicio.precheck_error = self.siom.EnvioOMIEPendiente('SIOM pendiente')
+        enviados = []
+        def enviar(oid):
+            enviados.append(oid)
+            if oid == 2:
+                self.model.enviar_oferta(
+                    self.cr, 7, [oid], context={'_siom_automatismo': True})
+        reporte = self.auto.ejecutar_lote(
+            self.cr, [2, 3], enviar, lambda oid: 'enviada',
+            es_bloqueo=lambda exc: isinstance(exc, self.siom.EnvioOMIEPendiente),
+            es_omision=lambda exc: isinstance(exc, self.poras.OfertaOMIEDuplicada))
+        self.assertEqual(enviados, [2])
+        self.assertEqual([x['estado'] for x in reporte['ofertas']],
+                         ['bloqueada', 'pendiente'])
 
     def test_lote_omite_duplicada_y_continua(self):
         enviados = []
